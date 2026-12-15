@@ -1,0 +1,33 @@
+# 규제혁신팀 자체 배포용 fly 설정 (포크 전용)
+# - app 이름은 fly 전체에서 유일해야 한다. 이미 쓰이면 다른 이름으로 바꾼다.
+# - 리전은 sin(싱가포르). 원 저장소 기록상 nrt(도쿄)에서는 law.go.kr 아웃바운드가 막혀 타임아웃이 났다.
+# - 서버에 LAW_OC(법제처 키)를 넣지 않는다. 키는 커넥터 URL의 ?oc= 로만 전달 → URL이 곧 비밀번호.
+#   키 없는 요청은 서버 키로 폴백할 수 없어 실패하므로, 주소를 아는 남이 우리 키를 쓸 수 없다.
+
+app = 'kcci-korean-law-mcp'
+primary_region = 'sin'
+
+[build]
+  dockerfile = 'Dockerfile'
+
+[env]
+  NODE_ENV = 'production'
+  PORT = '3000'
+  RATE_LIMIT_RPM = '300'
+  # claude.ai 커스텀 커넥터는 임의 헤더(MCP_AUTH_TOKEN)를 못 싣는다 → 헤더 인증 대신
+  # "서버 키 없음 + URL 의 oc" 구조로 통제한다.
+  MCP_ALLOW_UNAUTHENTICATED_REMOTE = '1'
+  # 229개 지자체 비교처럼 연계 목록을 전수로 훑을 때 한 호출이 쓰는 법제처 요청 상한
+  LINK_SCAN_MAX_PAGES = '30'
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = 'suspend'
+  auto_start_machines = true
+  min_machines_running = 0
+
+[[vm]]
+  memory = '512mb'
+  cpu_kind = 'shared'
+  cpus = 1

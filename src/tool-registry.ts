@@ -207,7 +207,7 @@ export const allTools: McpTool[] = [
   },
   {
     name: "get_linked_ordinance_articles",
-    description: "[연계] 법령-자치법규 조문 연계. 법령 조문과 자치법규 조문 간 대응 관계 조회.",
+    description: "[연계] 법령-자치법규 조문 연계. 법령 조문과 자치법규 조문 간 대응 관계 조회. jo('제27조')를 주면 그 법령 조문에 연결된 전국 조례 조문만 전수로 걸러 한 줄씩(조례명·조문·일련번호), region('수원시')으로 지자체를 좁힌다 — 여러 지자체 조례 비교의 출발점.",
     schema: LinkedOrdinanceArticlesSchema,
     handler: getLinkedOrdinanceArticles
   },

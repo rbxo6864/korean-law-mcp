@@ -11,7 +11,7 @@ import { toArray } from "../lib/xml-parser.js"
 import { truncateResponse } from "../lib/schemas.js"
 import { formatToolError } from "../lib/errors.js"
 import { rethrowIfFatal } from "../lib/fatal-errors.js"
-import { formatItems, parseLinkageXML } from "./law-linkage.js"
+import { formatItems, formatLinkRowsCompact, parseLinkageXML, scanLinkedOrdinanceArticles } from "./law-linkage.js"
 import type { ToolResponse } from "../lib/types.js"
 
 export const GetDelegatedOrdinancesSchema = z.object({
@@ -54,14 +54,18 @@ export async function getDelegatedOrdinances(apiClient: LawApiClient, input: Get
 
     // 연결 조례 조문 (법령-자치법규 조문 연계)
     try {
-      const xml = await apiClient.fetchApi({ endpoint: "lawSearch.do", target: "lnkLsOrdJo", extraParams: { query: name, display: "100", page: "1" }, apiKey: input.apiKey })
-      let rows = parseLinkageXML(xml, "lnkOrdJoSearch", "law").items
-      const total = rows.length
-      const key = (s: string) => s.replace(/\s+/g, "")
-      if (input.region) rows = rows.filter(r => Object.values(r).some(v => key(v).includes(key(input.region!))))
-      if (want) rows = rows.filter(r => Object.values(r).some(v => new RegExp(`제\\s*${Number(want[1])}\\s*조${want[2] ? `의\\s*${Number(want[2])}` : "(?!의)"}`).test(v)))
-      out.push("", `▶ 연결된 조례 조문 ${rows.length}건${input.region ? ` (${input.region})` : ""}${total >= 100 ? " · 연계 목록 첫 100건 안에서" : ""}`)
-      out.push(rows.length ? formatItems(rows.slice(0, 50)) : "연결된 조례 조문을 찾지 못했습니다 (연계 정보가 없는 지자체일 수 있다).")
+      // jo·region 이 있으면 연계 목록을 전수로 훑는다 — 첫 100건만 보면 뒤 조문(예: 하수도법 제27조)이 늘 0건이었다
+      if (want || input.region) {
+        const r = await scanLinkedOrdinanceArticles(apiClient, { lawName: name, jo: want ? input.jo : undefined, region: input.region, apiKey: input.apiKey })
+        const coverage = r.complete ? `연계 목록 ${r.totalCnt}건 중 필요한 범위 확인` : `연계 목록 앞 ${r.pagesFetched * 100}건까지만 확인(상한)`
+        out.push("", `▶ 연결된 조례 조문 ${r.rows.length}건${input.region ? ` (${input.region})` : ""} · ${coverage}`)
+        out.push(r.rows.length ? formatLinkRowsCompact(r.rows.slice(0, 300)) : "연결된 조례 조문을 찾지 못했습니다 (연계 정보가 없는 지자체일 수 있다).")
+      } else {
+        const xml = await apiClient.fetchApi({ endpoint: "lawSearch.do", target: "lnkLsOrdJo", extraParams: { query: name, display: "100", page: "1" }, apiKey: input.apiKey })
+        const rows = parseLinkageXML(xml, "lnkOrdJoSearch", "law").items
+        out.push("", `▶ 연결된 조례 조문 ${rows.length}건${rows.length >= 100 ? " · 연계 목록 첫 100건 안에서 (jo·region 을 주면 전수로 거른다)" : ""}`)
+        out.push(rows.length ? formatItems(rows.slice(0, 50)) : "연결된 조례 조문을 찾지 못했습니다 (연계 정보가 없는 지자체일 수 있다).")
+      }
     } catch (error) {
       rethrowIfFatal(error)
       out.push("", "▶ 연결된 조례 조문: 연계 조회 실패 (잠시 뒤 다시)")

@@ -303,6 +303,16 @@ export function isBranchNumber(selectorNumber: string): boolean {
 export function filterByRelatedLawName(annexList: AnnexItem[], queryName: string): AnnexItem[] {
   if (annexList.length <= 1) return annexList
 
+  // 이름이 정확히 같은 법규가 있으면 그것만 — 단어 점수만 보면 "서울특별시 도시계획 조례"가
+  // "서울특별시 강남구 도시계획 조례"·"… 조례 시행규칙"과 동점이 되고, 최신본 우선 정렬에서
+  // 시행일이 더 늦은 강남구 조례의 별표 1(재상정금지 예외기준)이 서울시 별표 1(개발행위허가
+  // 기준)로 둔갑했다 (2026-12 자치법규 비교 시범).
+  const squash = (s: string) => s.replace(/<[^>]+>/g, "").replace(/\s+/g, "")
+  const wanted = squash(queryName)
+  const exactName = annexList.filter((a: AnnexItem) =>
+    squash(String(a.관련자치법규명 || a.관련법령명 || a.관련행정규칙명 || "")) === wanted)
+  if (exactName.length > 0) return exactName
+
   // 쿼리에서 단어 추출
   const queryWords = queryName.split(/\s+/).filter((w) => w.length > 0)
   if (queryWords.length === 0) return annexList

@@ -25,7 +25,10 @@ export const LinkedOrdinancesSchema = baseLinkageSchema.extend({
   query: z.string().describe("법령명 (예: '국민건강보험법')")
 })
 export const LinkedOrdinanceArticlesSchema = baseLinkageSchema.extend({
-  query: z.string().describe("법령명 (예: '국민건강보험법')")
+  query: z.string().describe("법령명 (예: '국민건강보험법')"),
+  jo: z.string().optional().describe("이 법령 조문에 연결된 조례 조문만 (예: '제27조', '제10조의2'). 지정하면 연계 목록 전체를 서버에서 훑어 거른다"),
+  region: z.string().optional().describe("자치법규명에 이 지자체명이 든 것만 (예: '수원시', '서울특별시')"),
+  compact: z.boolean().optional().describe("한 행 한 줄 요약 (조례명·조문 ← 법령 조문·시행일·일련번호). jo·region 지정 시 기본 true"),
 })
 export const DelegatedLawsSchema = baseLinkageSchema.extend({
   // 실측: lnkDep은 서버측 검색 필터가 없다(query 무시, 전체 덤프+페이징만).
@@ -72,6 +75,88 @@ export function formatItems(items: Record<string, string>[]): string {
     const lines = Object.entries(item).filter(([, v]) => v).map(([k, v]) => `  ${k}: ${v}`)
     return `${i + 1}. ${lines.join('\n')}`
   }).join('\n\n')
+}
+
+// === 조문 연계 전수 훑기 (lnkLsOrdJo) ===
+// 실측(2026-12): query=하수도법 → 2,736건, 법령조번호 오름차순. 서버측 조문 필터가 없어
+// 첫 페이지만 보면 앞 조문(제7조·제15조)만 보이고 제27조 연계는 영영 안 보였다.
+
+/** "제27조"·"제10조의2" → 2700·1002. 해석 불가면 undefined */
+export function articleKey(label: string | undefined): number | undefined {
+  const m = String(label ?? "").replace(/\s+/g, "").match(/^(?:제)?(\d+)(?:조)?(?:의(\d+))?/)
+  return m ? Number(m[1]) * 100 + (m[2] ? Number(m[2]) : 0) : undefined
+}
+
+export interface LinkScanOptions {
+  lawName: string
+  jo?: string
+  region?: string
+  apiKey?: string
+  /** 최대 페이지(100건/페이지). 기본 LINK_SCAN_MAX_PAGES 또는 30 */
+  maxPages?: number
+}
+
+export interface LinkScanResult {
+  rows: Record<string, string>[]
+  totalCnt: number
+  pagesFetched: number
+  /** 대상 범위를 끝까지 봤는가 (false 면 상한에서 끊김) */
+  complete: boolean
+}
+
+export async function scanLinkedOrdinanceArticles(apiClient: LawApiClient, opt: LinkScanOptions): Promise<LinkScanResult> {
+  const envMax = Number(process.env.LINK_SCAN_MAX_PAGES)
+  const maxPages = opt.maxPages ?? (Number.isInteger(envMax) && envMax > 0 ? envMax : 30)
+  const target = opt.jo ? articleKey(opt.jo) : undefined
+  const regionKey = opt.region?.replace(/\s+/g, "")
+  const rows: Record<string, string>[] = []
+  let totalCnt = 0
+  let pagesFetched = 0
+  let complete = false
+  let ascending = true
+  let lastKey = -1
+
+  for (let page = 1; page <= maxPages; page++) {
+    const xml = await apiClient.fetchApi({
+      endpoint: "lawSearch.do",
+      target: "lnkLsOrdJo",
+      extraParams: { query: opt.lawName, display: "100", page: String(page) },
+      apiKey: opt.apiKey,
+    })
+    let parsed = parseLinkageXML(xml, "lnkOrdJoSearch", "law")
+    if (parsed.totalCnt === 0 && parsed.items.length === 0) parsed = parseLinkageXML(xml, "LawSearch", "law")
+    pagesFetched = page
+    totalCnt = parsed.totalCnt
+    if (parsed.items.length === 0) { complete = true; break }
+
+    let pageMax = Number.NEGATIVE_INFINITY
+    for (const it of parsed.items) {
+      const k = articleKey(it.법령조번호)
+      if (k !== undefined) {
+        if (k < lastKey) ascending = false
+        lastKey = Math.max(lastKey, k)
+        pageMax = Math.max(pageMax, k)
+      }
+      if (target !== undefined && k !== target) continue
+      if (regionKey && !String(it.자치법규명 ?? "").replace(/\s+/g, "").includes(regionKey)) continue
+      rows.push(it)
+    }
+    // 끝까지 봤거나, 오름차순 목록에서 대상 조를 이미 지났다면 멈춘다
+    if (page * 100 >= totalCnt) { complete = true; break }
+    // 오름차순이면 이 페이지 끝이 대상 조를 넘는 순간 뒤 페이지엔 대상이 없다
+    if (target !== undefined && ascending && pageMax > target) { complete = true; break }
+  }
+  return { rows, totalCnt, pagesFetched, complete }
+}
+
+/** 한 행 한 줄: "- 수원시 하수도 사용 조례 제14조 ← 하수도법 제27조 (시행 20240716) [2116731]" */
+export function formatLinkRowsCompact(rows: Record<string, string>[]): string {
+  return rows.map(r => {
+    const law = [r.법령명한글, r.법령조번호].filter(Boolean).join(" ")
+    const ord = [r.자치법규명, r.자치법규조번호].filter(Boolean).join(" ")
+    const meta = [r.시행일자 ? `시행 ${r.시행일자}` : "", r.제개정구분명].filter(Boolean).join(", ")
+    return `- ${ord} ← ${law}${meta ? ` (${meta})` : ""}${r.자치법규일련번호 ? ` [${r.자치법규일련번호}]` : ""}`
+  }).join("\n")
 }
 
 // === 공통 핸들러 ===
@@ -159,8 +244,38 @@ export const getLinkedOrdinances = (apiClient: LawApiClient, input: LinkageInput
     scopeNote: "ℹ️ 이 목록은 연계된 법령의 식별정보입니다. 조례명·조문 대응은 execute_tool(tool_name=\"get_linked_ordinance_articles\", params={query:\"법령명\"})로 확인하세요."
   })
 
-export const getLinkedOrdinanceArticles = (apiClient: LawApiClient, input: LinkageInput) =>
-  handleLinkage(apiClient, input, {
+type LinkedArticlesInput = z.infer<typeof LinkedOrdinanceArticlesSchema>
+
+async function getLinkedOrdinanceArticlesFiltered(apiClient: LawApiClient, input: LinkedArticlesInput) {
+  try {
+    const r = await scanLinkedOrdinanceArticles(apiClient, { lawName: input.query, jo: input.jo, region: input.region, apiKey: input.apiKey })
+    const scope = [input.jo, input.region].filter(Boolean).join(" · ")
+    const coverage = r.complete
+      ? `연계 목록 ${r.totalCnt}건 중 필요한 범위(${r.pagesFetched}페이지)를 모두 확인`
+      : `⚠️ 연계 목록 ${r.totalCnt}건 중 앞 ${r.pagesFetched * 100}건까지만 확인 (상한) — 전수 결과가 아닙니다`
+    if (r.rows.length === 0) {
+      return {
+        content: [{ type: "text", text: `[${r.complete ? "NOT_FOUND" : "UNCONFIRMED"}] '${input.query}' ${scope} 에 연결된 조례 조문이 없습니다.\n${coverage}\nℹ️ 법제처 연계 DB에 없는 지자체도 있다 — 없다고 단정하기 전 search_ordinance 로 조례를 직접 확인할 것.` }],
+        isError: true,
+      }
+    }
+    const compact = input.compact ?? true
+    const page = input.page || 1
+    const size = input.display || 20
+    const shown = compact ? r.rows : r.rows.slice((page - 1) * size, page * size)
+    let out = `법령-자치법규 조문 연계: ${input.query} ${scope} → ${r.rows.length}건\n${coverage}\n\n`
+    out += compact ? formatLinkRowsCompact(shown) : formatItems(shown)
+    out += `\n\n💡 조문 본문: execute_tool(tool_name="get_ordinance", params={ordinSeq:"[ ] 안 번호", jo:"조문번호 또는 제목"})`
+    return { content: [{ type: "text", text: truncateResponse(out) }] }
+  } catch (error) {
+    return formatToolError(error, "법령-자치법규 조문 연계")
+  }
+}
+
+export const getLinkedOrdinanceArticles = (apiClient: LawApiClient, input: LinkageInput | LinkedArticlesInput) =>
+  ("jo" in input && input.jo) || ("region" in input && input.region) || ("compact" in input && input.compact)
+    ? getLinkedOrdinanceArticlesFiltered(apiClient, input as LinkedArticlesInput)
+    : handleLinkage(apiClient, input, {
     // 실측 루트는 lnkOrdJoSearch (LnkLsOrdJoSearch 아님 — 이름 자체가 달랐다)
     target: "lnkLsOrdJo", primaryRoot: "lnkOrdJoSearch", fallbackRoot: "LawSearch",
     title: "법령-자치법규 조문 연계", emptyMsg: "조문 연계 결과가 없습니다."

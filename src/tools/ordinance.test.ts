@@ -47,3 +47,66 @@ describe("getOrdinance: 조례명·숫자 조 번호", () => {
     expect(r.content[0].text).not.toContain("제1조(목적)")
   })
 })
+
+// 2026-12 자치법규 비교 시범(서울특별시 하수도 사용 조례 ordinSeq 2116731)에서 확인:
+// 목차에 조번호가 없어 '배수설비 준공검사'가 몇 조인지 추측 호출을 7번 했다.
+const BIG_JSON = JSON.stringify({
+  LawService: {
+    자치법규기본정보: { 자치법규명: "서울특별시 하수도 사용 조례", 지자체기관명: "서울특별시", 공포일자: "20260330", 시행일자: "20260330" },
+    조문: {
+      조: [
+        ...Array.from({ length: 12 }, (_, i) => ({ 조문번호: [`00${String(i + 1).padStart(2, "0")}00`], 조제목: `조문${i + 1}`, 조내용: `제${i + 1}조(조문${i + 1}) …` })),
+        { 조문번호: ["001300"], 조내용: "제13조 삭제 <2012.5.22>" },
+        { 조문번호: ["001400"], 조제목: "배수설비의 설치", 조내용: "제14조(배수설비의 설치) …" },
+        { 조문번호: ["001900"], 조제목: "배수설비 준공검사", 조내용: "제19조(배수설비 준공검사) ① 법 제27조제5항에 따라 …" },
+        { 조문번호: ["002000"], 조제목: "배수설비의 유지ㆍ관리", 조내용: "제20조(배수설비의 유지ㆍ관리) …" },
+        { 조문번호: ["002002"], 조제목: "사용개시 등의 신고", 조내용: "제20조의2(사용개시 등의 신고) …" },
+        ...Array.from({ length: 6 }, (_, i) => ({ 조문번호: [`00${30 + i}00`], 조제목: `기타${i}`, 조내용: `제${30 + i}조(기타${i}) …` })),
+      ],
+    },
+  },
+})
+
+describe("getOrdinance: 목차 조번호·조문 제목 조회", () => {
+  const asked: Array<string | undefined> = []
+  const client = { getOrdinance: async (_s: string, jo?: string) => { asked.push(jo); return BIG_JSON } } as unknown as LawApiClient
+
+  it("목차 각 줄에 조번호를 붙이고 삭제조도 번호로 남긴다", async () => {
+    const t = (await getOrdinance(client, GetOrdinanceSchema.parse({ ordinSeq: "2116731" }))).content[0].text
+    expect(t).toContain("제19조 배수설비 준공검사")
+    expect(t).toContain("제20조의2 사용개시 등의 신고")
+    expect(t).toContain("제13조 삭제")
+  })
+
+  it("jo 에 조문 제목을 주면 그 조를 돌려주고, 제목은 API JO 로 넘기지 않는다", async () => {
+    asked.length = 0
+    const t = (await getOrdinance(client, GetOrdinanceSchema.parse({ ordinSeq: "2116731", jo: "배수설비 준공검사" }))).content[0].text
+    expect(asked[0]).toBeUndefined()
+    expect(t).toContain("제19조(배수설비 준공검사) ① 법 제27조제5항")
+    expect(t).not.toContain("제14조(배수설비의 설치)")
+  })
+
+  it("가운뎃점·띄어쓰기 표기가 달라도 제목으로 찾는다", async () => {
+    const t = (await getOrdinance(client, GetOrdinanceSchema.parse({ ordinSeq: "2116731", jo: "배수설비의 유지·관리" }))).content[0].text
+    expect(t).toContain("제20조(배수설비의 유지ㆍ관리)")
+  })
+
+  it("'제19조(배수설비 준공검사)'처럼 번호+제목이면 번호로 찾는다", async () => {
+    asked.length = 0
+    const t = (await getOrdinance(client, GetOrdinanceSchema.parse({ ordinSeq: "2116731", jo: "제19조(배수설비 준공검사)" }))).content[0].text
+    expect(asked[0]).toBe("001900")
+    expect(t).toContain("제19조(배수설비 준공검사)")
+  })
+
+  it("제목 부분 일치가 여럿이면 후보를 알리고 모두 싣는다", async () => {
+    const t = (await getOrdinance(client, GetOrdinanceSchema.parse({ ordinSeq: "2116731", jo: "배수설비" }))).content[0].text
+    expect(t).toContain("3개 조문이 걸렸습니다")
+    expect(t).toContain("제14조(배수설비의 설치)")
+  })
+
+  it("없는 제목이면 번호 붙은 목차를 준다", async () => {
+    const t = (await getOrdinance(client, GetOrdinanceSchema.parse({ ordinSeq: "2116731", jo: "주차장 설치" }))).content[0].text
+    expect(t).toContain("조문을 찾을 수 없습니다")
+    expect(t).toContain("제19조 배수설비 준공검사")
+  })
+})
