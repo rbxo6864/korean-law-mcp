@@ -88,3 +88,28 @@ describe("formatLinkRowsCompact: 조례 하나에 한 줄", () => {
     expect(t).toBe("- 수원시 하수도 사용 조례 제14조·제15조 ← 하수도법 제27조 (시행 20240716) [1957083]")
   })
 })
+
+describe("scanLinkedOrdinanceArticles: 법률·시행령 행이 섞인 목록", () => {
+  // 법률 행(제1~99조)이 먼저 오고 시행령 행이 뒤에 오는 모양
+  function lawRow(law: string, jo: string, ord: string, seq: string) {
+    return `<law><법령조번호>${jo}</법령조번호><자치법규일련번호>${seq}</자치법규일련번호><자치법규조번호>제22조</자치법규조번호><법령명한글>${law}</법령명한글><자치법규명>${ord}</자치법규명></law>`
+  }
+  const L = "국토의 계획 및 이용에 관한 법률", R = "국토의 계획 및 이용에 관한 법률 시행령"
+  const mixed = [
+    [...Array.from({ length: 99 }, (_, i) => lawRow(L, `제${i + 1}조`, `시${i} 도시계획 조례`, String(i))), lawRow(L, "제56조", "강릉시 도시계획 조례", "999")],
+    [lawRow(R, "제55조", "강릉시 도시계획 조례", "2102673"), lawRow(R, "제56조", "강릉시 도시계획 조례", "2102673"), lawRow(R, "제57조", "수원시 도시계획 조례", "2102141")],
+  ]
+  const c = {
+    fetchApi: async ({ extraParams }: { extraParams: { page: string } }) =>
+      `<lnkOrdJoSearch><totalCnt>103</totalCnt>${(mixed[Number(extraParams.page) - 1] ?? []).join("")}</lnkOrdJoSearch>`,
+  } as unknown as LawApiClient
+  it("시행령을 물으면 법률 행이 대상 조를 지나도 멈추지 않고, 법률 행은 섞지 않는다", async () => {
+    const r = await scanLinkedOrdinanceArticles(c, { lawName: R, jo: "제56조" })
+    expect(r.rows.map(x => x.자치법규일련번호)).toEqual(["2102673"])
+    expect(r.complete).toBe(true)
+  })
+  it("법률을 물으면 법률 제56조만", async () => {
+    const r = await scanLinkedOrdinanceArticles(c, { lawName: L, jo: "제56조" })
+    expect(r.rows.map(x => x.자치법규일련번호)).toEqual(["55", "999"])
+  })
+})

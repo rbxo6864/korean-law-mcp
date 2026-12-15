@@ -113,6 +113,12 @@ export async function scanLinkedOrdinanceArticles(apiClient: LawApiClient, opt: 
   let totalCnt = 0
   let pagesFetched = 0
   let complete = false
+  // 연계 목록에는 법률·시행령·시행규칙 행이 섞여 온다 (실측: '국토의 계획 및 이용에 관한 법률' 17,970건).
+  // 조 번호 정렬도 법령별이다 — 법률 제58조를 지났다고 멈추면 시행령 행을 못 본 채 '없음'이 된다.
+  // 그래서 (1) jo 가 있으면 법령명이 질의와 정확히 같은 행만 고르고 (2) 조기 종료는 그 법령 행만으로 판단한다.
+  const squash = (s: string) => s.replace(/\s+/g, "")
+  const wantLaw = squash(opt.lawName)
+  let sawExactLaw = false
   let ascending = true
   let lastKey = -1
 
@@ -129,22 +135,23 @@ export async function scanLinkedOrdinanceArticles(apiClient: LawApiClient, opt: 
     totalCnt = parsed.totalCnt
     if (parsed.items.length === 0) { complete = true; break }
 
-    let pageMax = Number.NEGATIVE_INFINITY
+    let passedTarget = false
     for (const it of parsed.items) {
+      const isExactLaw = squash(String(it.법령명한글 ?? "")) === wantLaw
+      if (isExactLaw) sawExactLaw = true
       const k = articleKey(it.법령조번호)
-      if (k !== undefined) {
+      if (isExactLaw && k !== undefined) {
         if (k < lastKey) ascending = false
         lastKey = Math.max(lastKey, k)
-        pageMax = Math.max(pageMax, k)
+        if (target !== undefined && k > target) passedTarget = true
       }
-      if (target !== undefined && k !== target) continue
+      if (target !== undefined && (k !== target || !isExactLaw)) continue
       if (regionKey && !String(it.자치법규명 ?? "").replace(/\s+/g, "").includes(regionKey)) continue
       rows.push(it)
     }
-    // 끝까지 봤거나, 오름차순 목록에서 대상 조를 이미 지났다면 멈춘다
     if (page * 100 >= totalCnt) { complete = true; break }
-    // 오름차순이면 이 페이지 끝이 대상 조를 넘는 순간 뒤 페이지엔 대상이 없다
-    if (target !== undefined && ascending && pageMax > target) { complete = true; break }
+    // 질의 법령의 행이 오름차순이고 이 페이지에서 대상 조를 넘었으면 뒤에는 그 법령의 대상 조가 없다
+    if (target !== undefined && sawExactLaw && ascending && passedTarget) { complete = true; break }
   }
   return { rows, totalCnt, pagesFetched, complete }
 }
