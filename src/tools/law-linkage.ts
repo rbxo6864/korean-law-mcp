@@ -149,14 +149,28 @@ export async function scanLinkedOrdinanceArticles(apiClient: LawApiClient, opt: 
   return { rows, totalCnt, pagesFetched, complete }
 }
 
-/** 한 행 한 줄: "- 수원시 하수도 사용 조례 제14조 ← 하수도법 제27조 (시행 20240716) [2116731]" */
+/** 조례 하나에 한 줄: "- 수원시 하수도 사용 조례 제5조·제14조·제15조 ← 하수도법 제27조 (시행 20240716) [1957083]"
+ *  실측(하수도법 제27조): 420행이 조례 146개로 묶여 응답이 1/3로 준다. */
 export function formatLinkRowsCompact(rows: Record<string, string>[]): string {
-  return rows.map(r => {
-    const law = [r.법령명한글, r.법령조번호].filter(Boolean).join(" ")
-    const ord = [r.자치법규명, r.자치법규조번호].filter(Boolean).join(" ")
+  const groups = new Map<string, { r: Record<string, string>, ordJos: string[], lawJos: string[] }>()
+  for (const r of rows) {
+    const key = r.자치법규일련번호 || `${r.자치법규명}|${r.시행일자}`
+    const g = groups.get(key) ?? { r, ordJos: [], lawJos: [] }
+    if (r.자치법규조번호 && !g.ordJos.includes(r.자치법규조번호)) g.ordJos.push(r.자치법규조번호)
+    if (r.법령조번호 && !g.lawJos.includes(r.법령조번호)) g.lawJos.push(r.법령조번호)
+    groups.set(key, g)
+  }
+  return [...groups.values()].map(({ r, ordJos, lawJos }) => {
+    const law = [r.법령명한글, lawJos.join("·")].filter(Boolean).join(" ")
+    const ord = [r.자치법규명, ordJos.join("·")].filter(Boolean).join(" ")
     const meta = [r.시행일자 ? `시행 ${r.시행일자}` : "", r.제개정구분명].filter(Boolean).join(", ")
     return `- ${ord} ← ${law}${meta ? ` (${meta})` : ""}${r.자치법규일련번호 ? ` [${r.자치법규일련번호}]` : ""}`
   }).join("\n")
+}
+
+/** 묶인 조례 수 (일련번호 기준) */
+export function countLinkedOrdinances(rows: Record<string, string>[]): number {
+  return new Set(rows.map(r => r.자치법규일련번호 || `${r.자치법규명}|${r.시행일자}`)).size
 }
 
 // === 공통 핸들러 ===
@@ -263,7 +277,7 @@ async function getLinkedOrdinanceArticlesFiltered(apiClient: LawApiClient, input
     const page = input.page || 1
     const size = input.display || 20
     const shown = compact ? r.rows : r.rows.slice((page - 1) * size, page * size)
-    let out = `법령-자치법규 조문 연계: ${input.query} ${scope} → ${r.rows.length}건\n${coverage}\n\n`
+    let out = `법령-자치법규 조문 연계: ${input.query} ${scope} → 조례 ${countLinkedOrdinances(r.rows)}개 (조문 연계 ${r.rows.length}건)\n${coverage}\n\n`
     out += compact ? formatLinkRowsCompact(shown) : formatItems(shown)
     out += `\n\n💡 조문 본문: execute_tool(tool_name="get_ordinance", params={ordinSeq:"[ ] 안 번호", jo:"조문번호 또는 제목"})`
     return { content: [{ type: "text", text: truncateResponse(out) }] }

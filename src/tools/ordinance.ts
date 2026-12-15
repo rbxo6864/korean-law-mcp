@@ -41,10 +41,12 @@ export function ordinanceArticleLabel(a: OrdinanceArticle): string {
 
 /** 목차 한 줄 — "제19조 배수설비 준공검사" / 삭제조는 "제13조 삭제" */
 export function ordinanceTocLine(a: OrdinanceArticle): string {
-  const label = ordinanceArticleLabel(a)
   const title = String(a.조제목 ?? "").trim()
-  if (title) return label ? `${label} ${title}` : title
   const body = cleanHtml(String(a.조내용 ?? "")).trim()
+  // 장·절·관 머리는 같은 조문번호를 달고 따로 온다 — 조 라벨을 붙이면 "제1조 제1장 총칙"처럼 조가 둘로 보인다
+  if (!title && /^제\s*\d+\s*(?:장|절|관)(?:의\s*\d+)?\s/.test(body)) return `[${body.replace(/\s+/g, " ").slice(0, 40)}]`
+  const label = ordinanceArticleLabel(a)
+  if (title) return label ? `${label} ${title}` : title
   if (/^제\s*\d+\s*조(?:\s*의\s*\d+)?\s*삭제/.test(body)) return label ? `${label} 삭제` : body.slice(0, 20)
   return label ? `${label} ${body.slice(0, 30)}` : body.slice(0, 30)
 }

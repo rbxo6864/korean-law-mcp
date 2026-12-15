@@ -66,7 +66,7 @@ describe("get_linked_ordinance_articles: jo 지정", () => {
   it("한 줄 요약으로 싣는다", async () => {
     const r = await getLinkedOrdinanceArticles(client([]), LinkedOrdinanceArticlesSchema.parse({ query: "하수도법", jo: "제27조" }))
     const t = r.content[0].text
-    expect(t).toContain("→ 3건")
+    expect(t).toContain("→ 조례 3개 (조문 연계 3건)")
     expect(t).toContain("- 수원시 하수도 사용 조례 제14조 ← 하수도법 제27조 (시행 20260101) [1957083]")
     expect(t).not.toContain("제15조")
   })
@@ -75,5 +75,16 @@ describe("get_linked_ordinance_articles: jo 지정", () => {
     const r = await getLinkedOrdinanceArticles(client(calls), LinkedOrdinanceArticlesSchema.parse({ query: "하수도법" }))
     expect(calls).toEqual([1])
     expect(r.content[0].text).toContain("총 400건")
+  })
+})
+
+describe("formatLinkRowsCompact: 조례 하나에 한 줄", () => {
+  it("같은 일련번호의 조문을 묶는다", async () => {
+    const { formatLinkRowsCompact } = await import("./law-linkage.js")
+    const t = formatLinkRowsCompact([
+      { 법령명한글: "하수도법", 법령조번호: "제27조", 자치법규명: "수원시 하수도 사용 조례", 자치법규조번호: "제14조", 자치법규일련번호: "1957083", 시행일자: "20240716" },
+      { 법령명한글: "하수도법", 법령조번호: "제27조", 자치법규명: "수원시 하수도 사용 조례", 자치법규조번호: "제15조", 자치법규일련번호: "1957083", 시행일자: "20240716" },
+    ])
+    expect(t).toBe("- 수원시 하수도 사용 조례 제14조·제15조 ← 하수도법 제27조 (시행 20240716) [1957083]")
   })
 })
